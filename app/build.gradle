@@ -7,16 +7,7 @@ android {
         applicationId 'com.coy.lettergenerator'
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '1.2'
+        versionCode 1
+        versionName '1.0'
     }
-}
-
-
-dependencies {
-    // Legacy binary .doc reader (HWPF)
-    implementation 'org.apache.poi:poi:5.2.5'
-    implementation 'org.apache.poi:poi-scratchpad:5.2.5'
-    // Text extraction from selectable/text-based PDF files
-    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
 }

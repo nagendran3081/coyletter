@@ -10,9 +10,6 @@ import android.view.inputmethod.InputMethodManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Typeface;
-import android.graphics.pdf.PdfDocument;
-import android.graphics.Paint;
-import android.graphics.Canvas;
 import android.graphics.Color;
 import android.widget.*;
 import org.json.JSONObject;
@@ -22,16 +19,12 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.zip.*;
-import org.apache.poi.hwpf.HWPFDocument;
-import org.apache.poi.hwpf.extractor.WordExtractor;
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
-import com.tom_roush.pdfbox.pdmodel.PDDocument;
-import com.tom_roush.pdfbox.text.PDFTextStripper;
-import org.xmlpull.v1.XmlPullParser;
-import android.util.Xml;
+import javax.xml.parsers.*;
+import org.xml.sax.InputSource;
+import org.w3c.dom.*;
 
 public class MainActivity extends Activity {
-    static final int PICK_DOCX=10, SAVE_DOCX=11, SAVE_PDF=12;
+    static final int PICK_DOCX=10, SAVE_DOCX=11;
     LinearLayout root, libraryBox;
     EditText coy,date,cno,fileCode,ref,shortData,output,ollamaUrl,model;
     CheckBox useAI;
@@ -58,10 +51,10 @@ public class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this); root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16),dp(12),dp(16),dp(20)); root.setBackgroundColor(Color.rgb(243,245,248)); scroll.addView(root); setContentView(scroll);
         TextView title=label("✉ Coy Letter Generator – Advanced"); title.setTextSize(21); root.addView(title);
-        TextView sub=new TextView(this); sub.setText("పాత .doc / .docx / PDF Letters Upload చేయండి • Short Data ఇవ్వండి • Full Letter తయారు చేయండి"); sub.setTextColor(Color.DKGRAY); root.addView(sub);
+        TextView sub=new TextView(this); sub.setText("పాత .docx Letters Upload చేయండి • Short Data ఇవ్వండి • Full Letter తయారు చేయండి"); sub.setTextColor(Color.DKGRAY); root.addView(sub);
         space(root,8);
         root.addView(label("Reference Letter Library"));
-        root.addView(btn("＋ Upload Word (.doc / .docx) & PDF Files",()->pickFiles()));
+        root.addView(btn("＋ Upload Word (.docx) Files",()->pickFiles()));
         libraryBox=new LinearLayout(this); libraryBox.setOrientation(LinearLayout.VERTICAL); root.addView(libraryBox);
         space(root,6);
         root.addView(label("Letter Details"));
@@ -83,12 +76,10 @@ public class MainActivity extends Activity {
         space(root,8);
         root.addView(btn("Save as Word (.docx)",()->saveWord()));
         space(root,4);
-        root.addView(btn("Save as PDF (.pdf)",()->savePdf()));
-        space(root,4);
         root.addView(btn("Share / Copy Letter Text",()->shareText()));
         space(root,4);
         root.addView(btn("Clear Letter",()->output.setText("")));
-        status=new TextView(this); status.setTextColor(Color.DKGRAY); status.setTextSize(12); status.setPadding(0,dp(12),0,0); root.addView(status); setStatus("Ready. Upload .doc, .docx or text-based PDF reference letters.");
+        status=new TextView(this); status.setTextColor(Color.DKGRAY); status.setTextSize(12); status.setPadding(0,dp(12),0,0); root.addView(status); setStatus("Ready. Upload your old .docx letters.");
         refreshLibrary();
     }
     EditText lastEdit;
@@ -96,7 +87,7 @@ public class MainActivity extends Activity {
         root.addView(label(name)); EditText e=edit(name,1); e.setText(value); root.addView(e); lastEdit=e;
     }
     void pickFiles(){
-        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*");\n        i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/pdf"});
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true); i.addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(i,PICK_DOCX);
     }
@@ -112,7 +103,7 @@ public class MainActivity extends Activity {
                 if(text.trim().isEmpty()) continue;
                 referenceNames.add(name); referenceTexts.add(text); count++;
             }catch(Exception e){Toast.makeText(this,"Could not read "+getName(u)+": "+e.getMessage(),Toast.LENGTH_LONG).show();}}
-            refreshLibrary(); setStatus(count+" reference file(s) uploaded and indexed in app memory.");
+            refreshLibrary(); setStatus(count+" .docx file(s) uploaded and indexed in app memory.");
         } else if(req==SAVE_DOCX && data.getData()!=null){
             try{writeDocx(data.getData(),pendingLetter); setStatus("Word document saved."); Toast.makeText(this,"Word file saved",Toast.LENGTH_SHORT).show();}
             catch(Exception e){setStatus("Save failed: "+e.getMessage());}
@@ -125,64 +116,22 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         return name;
     }
-    String readReferenceFile(Uri uri,String name)throws Exception{
-        String lower=name.toLowerCase(Locale.ROOT);
-        if(lower.endsWith(".docx")) return readDocx(uri);
-        if(lower.endsWith(".doc")){
-            try(InputStream in=getContentResolver().openInputStream(uri)){
-                if(in==null) throw new IOException("Cannot open selected DOC file");
-                HWPFDocument doc=new HWPFDocument(in);
-                try(WordExtractor extractor=new WordExtractor(doc)){ return extractor.getText(); }
-                finally{ doc.close(); }
-            }
-        }
-        if(lower.endsWith(".pdf")){
-            PDFBoxResourceLoader.init(getApplicationContext());
-            try(InputStream in=getContentResolver().openInputStream(uri)){
-                if(in==null) throw new IOException("Cannot open selected PDF file");
-                PDDocument doc=PDDocument.load(in);
-                try{return new PDFTextStripper().getText(doc);}
-                finally{doc.close();}
-            }
-        }
-        throw new IOException("Unsupported file. Select .doc, .docx or .pdf");
-    }
     String readDocx(Uri uri)throws Exception{
-        // Android's built-in DOM parser does not support every Apache XML feature.
-        // Use Android's XmlPullParser instead; it safely reads normal DOCX WordprocessingML.
-        StringBuilder out=new StringBuilder();
-        InputStream raw=getContentResolver().openInputStream(uri);
-        if(raw==null) throw new IOException("Cannot open selected file");
-        try(ZipInputStream zip=new ZipInputStream(new BufferedInputStream(raw))){
-            ZipEntry entry; boolean found=false;
-            while((entry=zip.getNextEntry())!=null){
-                if("word/document.xml".equals(entry.getName())){
-                    found=true;
-                    XmlPullParser parser=Xml.newPullParser();
-                    parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true);
-                    parser.setInput(zip,"UTF-8");
-                    int event;
-                    boolean inText=false;
-                    while((event=parser.next())!=XmlPullParser.END_DOCUMENT){
-                        if(event==XmlPullParser.START_TAG){
-                            String tag=parser.getName();
-                            if("t".equals(tag)) inText=true;
-                            else if("tab".equals(tag)) out.append('\t');
-                            else if("br".equals(tag)||"cr".equals(tag)) out.append('\n');
-                        } else if(event==XmlPullParser.TEXT && inText){
-                            out.append(parser.getText());
-                        } else if(event==XmlPullParser.END_TAG){
-                            String tag=parser.getName();
-                            if("t".equals(tag)) inText=false;
-                            else if("p".equals(tag)) out.append('\n');
-                        }
-                    }
-                    break;
-                }
+        InputStream in=getContentResolver().openInputStream(uri); ZipInputStream zip=new ZipInputStream(in);
+        StringBuilder out=new StringBuilder(); ZipEntry entry;
+        while((entry=zip.getNextEntry())!=null){
+            if("word/document.xml".equals(entry.getName())){
+                ByteArrayOutputStream bytes=new ByteArrayOutputStream(); byte[] buf=new byte[4096]; int n;
+                while((n=zip.read(buf))>0)bytes.write(buf,0,n);
+                DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
+                f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);
+                Document d=f.newDocumentBuilder().parse(new InputSource(new StringReader(bytes.toString("UTF-8"))));
+                NodeList texts=d.getElementsByTagName("w:t");
+                for(int k=0;k<texts.getLength();k++){out.append(texts.item(k).getTextContent()); if(k<texts.getLength()-1)out.append(" ");}
+                break;
             }
-            if(!found) throw new IOException("This file is not a valid DOCX (word/document.xml not found)");
         }
-        return out.toString().trim();
+        zip.close(); return out.toString();
     }
     void refreshLibrary(){
         if(libraryBox==null)return; libraryBox.removeAllViews();
@@ -259,34 +208,6 @@ public class MainActivity extends Activity {
         addZip(z,"word/document.xml",xml);z.close();
     }
     void addZip(ZipOutputStream z,String name,String content)throws Exception{z.putNextEntry(new ZipEntry(name));z.write(content.getBytes(StandardCharsets.UTF_8));z.closeEntry();}
-    void savePdf(){
-        pendingLetter=output.getText().toString().trim();
-        if(pendingLetter.isEmpty()){Toast.makeText(this,"Generate a letter first",Toast.LENGTH_SHORT).show();return;}
-        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("application/pdf"); i.putExtra(Intent.EXTRA_TITLE,"Coy_Letter.pdf"); startActivityForResult(i,SAVE_PDF);
-    }
-    void writePdf(Uri uri,String text)throws Exception{
-        PdfDocument pdf=new PdfDocument();
-        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG); paint.setColor(Color.BLACK); paint.setTextSize(11f);
-        int pageW=595,pageH=842,left= fifty(), right=pageW-50, top=55, bottom=pageH-50;
-        int pageNo=1; PdfDocument.Page page=pdf.startPage(new PdfDocument.PageInfo.Builder(pageW,pageH,pageNo).create());
-        Canvas canvas=page.getCanvas(); float y=top; float lineHeight=16f;
-        for(String para:text.split("\\n",-1)){
-            String remaining=para;
-            if(remaining.isEmpty()){ y+=lineHeight; }
-            while(!remaining.isEmpty()){
-                int max=paint.breakText(remaining,true,right-left,null);
-                if(max<=0) max=Math.min(1,remaining.length());
-                String line=remaining.substring(0,max);
-                if(y>bottom){pdf.finishPage(page);pageNo++;page=pdf.startPage(new PdfDocument.PageInfo.Builder(pageW,pageH,pageNo).create());canvas=page.getCanvas();y=top;}
-                canvas.drawText(line,left,y,paint); y+=lineHeight; remaining=remaining.substring(max);
-            }
-        }
-        pdf.finishPage(page);
-        try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot create PDF");pdf.writeTo(out);}
-        finally{pdf.close();}
-    }
-    int fifty(){return 50;}
     void shareText(){
         String s=output.getText().toString().trim();if(s.isEmpty())return;
         Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,s);startActivity(Intent.createChooser(i,"Share / Copy letter"));
