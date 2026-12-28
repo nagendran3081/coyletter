@@ -1,1 +1,0 @@
-This project uses Gradle via GitHub Actions. No wrapper binary is included; GitHub Actions uses the installed Gradle setup.
